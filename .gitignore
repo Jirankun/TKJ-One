@@ -6,6 +6,9 @@
 build/
 app/build/
 
+# Hasil obfuscate.py (salinan project untuk release)
+public/
+
 # Dependencies
 .gradle/
 node_modules/

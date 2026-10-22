@@ -161,22 +161,26 @@ object ApiService {
 
     // ==================== USER STATUS ====================
 
-    suspend fun fetchUserStatus(context: Context? = null): ApiResult<List<UserStatus>> {
+    /**
+     * Status user SELALU diambil langsung dari server (tanpa cache lokal).
+     * Kalau jaringan gagal, hasilnya failure — jangan pernah pakai data lama,
+     * karena status suspend bisa sudah berubah di server.
+     */
+    suspend fun fetchUserStatus(): ApiResult<List<UserStatus>> {
         return withContext(Dispatchers.IO) {
             try {
-                val request = networkRequest(STATUS_JSON_URL)
+                // Cache-buster: CDN/proxy tidak boleh menyajikan status.json lama.
+                val request = networkRequest("$STATUS_JSON_URL?t=${System.currentTimeMillis()}")
                 val response = getClient().newCall(request).execute()
                 if (!response.isSuccessful) {
-                    return@withContext cachedStatus(context) ?: ApiResult.failure("HTTP ${response.code}")
+                    return@withContext ApiResult.failure("HTTP ${response.code}")
                 }
                 val body = response.body?.string() ?: ""
                 val users = parseUserStatus(body)
-                    ?: return@withContext cachedStatus(context)
-                        ?: ApiResult.failure("Format data status tidak valid")
-                context?.let { JsonCacheService.write(it, JsonCacheService.STATUS, body) }
+                    ?: return@withContext ApiResult.failure("Format data status tidak valid")
                 ApiResult.success(users)
             } catch (e: Exception) {
-                cachedStatus(context) ?: ApiResult.failure("Gagal memuat status: ${e.message}")
+                ApiResult.failure("Gagal memuat status: ${e.message}")
             }
         }
     }
@@ -192,13 +196,6 @@ object ApiService {
         JsonCacheService.read(context, JsonCacheService.INFO)
             ?.let { parseInfo(it) }
             ?.let { ApiResult.success(it, fromCache = true) }
-
-    private fun cachedStatus(context: Context?): ApiResult<List<UserStatus>>? {
-        val ctx = context ?: return null
-        return JsonCacheService.read(ctx, JsonCacheService.STATUS)
-            ?.let { parseUserStatus(it) }
-            ?.let { ApiResult.success(it, fromCache = true) }
-    }
 
     /**
      * Ambil URL foto profil milik [userName] dari status.json.

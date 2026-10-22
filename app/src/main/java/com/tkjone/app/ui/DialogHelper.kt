@@ -142,6 +142,8 @@ object DialogHelper {
         context: Context,
         title: String,
         message: String,
+        positiveLabel: String? = null,
+        cancelable: Boolean = true,
         onDismiss: (() -> Unit)? = null
     ) {
         if (context is android.app.Activity && (context.isFinishing || context.isDestroyed)) return
@@ -196,7 +198,7 @@ object DialogHelper {
 
         // OK button
         container.addView(TextView(context).apply {
-            text = context.getString(R.string.dialog_ok)
+            text = positiveLabel ?: context.getString(R.string.dialog_ok)
             textSize = 15f
             setTextColor(ThemeHelper.ACCENT_BLUE)
             typeface = resources.getFont(R.font.torus_bold)
@@ -204,6 +206,9 @@ object DialogHelper {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
             setOnClickListener { dialog.dismiss(); onDismiss?.invoke() }
         })
+
+        dialog.setCancelable(cancelable)
+        dialog.setCanceledOnTouchOutside(cancelable)
 
         dialog.setContentView(container)
         dialog.window?.apply {

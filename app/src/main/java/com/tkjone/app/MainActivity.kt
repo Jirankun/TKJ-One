@@ -73,6 +73,15 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
         /** Milestone scroll galeri yang dikirim ke analytics (sekali per milestone). */
         val SCROLL_MILESTONES = intArrayOf(25, 50, 75, 90, 100)
+
+        /** Interval cek status akun (suspend) ke server selama aplikasi aktif. */
+        const val STATUS_POLL_INTERVAL_MS = 30_000L
+
+        /** Cek update GitHub Release cukup sekali sehari. */
+        const val UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
+
+        const val PREFS_UPDATE = "update_prefs"
+        const val KEY_UPDATE_LAST_CHECK = "last_check"
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -90,8 +99,14 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     // Timers
     private val handler = Handler(Looper.getMainLooper())
-    private var suspendCheckRunnable: Runnable? = null
+    private var statusPollRunnable: Runnable? = null
     private var infoCheckRunnable: Runnable? = null
+
+    // Guard cek status/update supaya tidak dobel
+    private var isStatusCheckRunning = false
+    private var isUpdateCheckRunning = false
+    private var suspendDialogShowing = false
+    private var isLoggingOutForSuspend = false
 
     // Gallery state
     private var searchQuery = ""
@@ -201,6 +216,11 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         refreshAfterUploadIfNeeded()
         // Lanjutkan video dari posisi yang sama saat app ditinggalkan (bukan dari awal)
         photoSwipeHelper?.resumeFromBackground()
+        // App kembali aktif: langsung cek status akun ke server, lalu polling lagi.
+        if (loggedInUser != null && !isLoading && !isLoggingOutForSuspend) {
+            startStatusPolling()
+            maybeCheckForUpdate()
+        }
         val now = System.currentTimeMillis()
         val backgroundDuration = if (backgroundedAt == 0L) 0L else now - backgroundedAt
         backgroundedAt = 0L
@@ -237,6 +257,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     override fun onPause() {
         backgroundedAt = System.currentTimeMillis()
+        stopStatusPolling() // hemat baterai: cek hanya saat aplikasi dipakai
         photoSwipeHelper?.pauseForBackground()
         super.onPause()
     }
@@ -288,9 +309,9 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         if (!isDestroyed && !isFinishing) {
             if (photos.isEmpty() && errorMessage != null) showErrorView()
         }
-        startSuspendTimer()
+        startStatusPolling()
         initialPhotoName?.let { n -> if (photos.isNotEmpty()) { initialPhotoName = null; navigateToPhoto(n) } }
-        showInfoMessages(); checkForUpdate()
+        showInfoMessages(); maybeCheckForUpdate()
         startInfoCheckTimer()
     }
 
@@ -360,21 +381,120 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     // ─── TIMERS ───
 
-    private fun startSuspendTimer() { suspendCheckRunnable?.let { handler.removeCallbacks(it) }; suspendCheckRunnable = object : Runnable { override fun run() { if (isDestroyed || isFinishing) return; scope.launch { checkUserSuspendStatus() }; handler.postDelayed(this, 300_000L) } }; handler.postDelayed(suspendCheckRunnable!!, 300_000L) }
+    /**
+     * Polling status akun: cek pertama langsung, lalu tiap [STATUS_POLL_INTERVAL_MS].
+     * Status SELALU dibaca dari server, jadi suspend yang dilakukan admin langsung terdeteksi.
+     */
+    private fun startStatusPolling() {
+        stopStatusPolling()
+        if (loggedInUser == null || isLoggingOutForSuspend) return
+        statusPollRunnable = object : Runnable {
+            override fun run() {
+                if (isDestroyed || isFinishing) return
+                scope.launch { checkUserSuspendStatus() }
+                handler.postDelayed(this, STATUS_POLL_INTERVAL_MS)
+            }
+        }.also { handler.post(it) }
+    }
+
+    private fun stopStatusPolling() {
+        statusPollRunnable?.let { handler.removeCallbacks(it) }
+        statusPollRunnable = null
+    }
+
     private fun startInfoCheckTimer() { infoCheckRunnable?.let { handler.removeCallbacks(it) }; infoCheckRunnable = object : Runnable { override fun run() { if (isDestroyed || isFinishing) return; scope.launch { try { val r = withContext(Dispatchers.IO) { ApiService.fetchInfo(this@MainActivity) }; if (r.isSuccess && !isDestroyed) { infoMessages.clear(); infoMessages.addAll(r.data!!); checkForMaintenance() } } catch (_: Exception) {} }; handler.postDelayed(this, 30_000L) } }; handler.postDelayed(infoCheckRunnable!!, 30_000L) }
-    private fun cancelTimers() { suspendCheckRunnable?.let { handler.removeCallbacks(it) }; infoCheckRunnable?.let { handler.removeCallbacks(it) } }
+    private fun cancelTimers() { stopStatusPolling(); infoCheckRunnable?.let { handler.removeCallbacks(it) } }
 
     // ─── AUTH ───
 
-    private suspend fun checkUserSuspendStatus() { val user = loggedInUser ?: return; val reason = AuthService.checkUserStatus(this, user) ?: return; cancelTimers(); forceLogout(reason) }
-    private fun forceLogout(reason: String) { runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_suspended_title), reason) { finish() } }; loggedInUser = null; scope.launch { AuthService.logout(this@MainActivity) } }
-    private fun handleLogout() { cancelTimers(); thumbnailJobs.forEach { it.cancel() }; thumbnailJobs.clear(); photoDetailJob?.cancel(); photoSwipeHelper?.destroy(); photoSwipeHelper = null; scope.launch { AuthService.logout(this@MainActivity); runOnUiThread { loggedInUser = null; cachedHomeView = null; cachedGalleryView = null; cachedProfileView = null; galleryBuilt = false; photos.clear(); infoMessages.clear(); showLoginScreen(); DialogHelper.showToast(this@MainActivity, getString(R.string.toast_logout)) } } }
+    private suspend fun checkUserSuspendStatus() {
+        if (isStatusCheckRunning || suspendDialogShowing || isLoggingOutForSuspend) return
+        val user = loggedInUser ?: return
+        isStatusCheckRunning = true
+        try {
+            val reason = AuthService.checkUserStatus(this, user) ?: return
+            if (!isFinishing && !isDestroyed) showSuspendedDialog(reason)
+        } catch (_: Exception) {
+        } finally {
+            isStatusCheckRunning = false
+        }
+    }
+
+    /**
+     * Popup suspend → tombol "Tutup" → 1 detik kemudian sesi dihapus dan kembali ke login.
+     * Dialog tidak bisa ditutup lewat tombol back / tap di luar, jadi alurnya selalu sama.
+     */
+    private fun showSuspendedDialog(reason: String) {
+        if (suspendDialogShowing || isLoggingOutForSuspend || isFinishing || isDestroyed) return
+        suspendDialogShowing = true
+        stopStatusPolling()
+        DialogHelper.showInfoDialog(
+            this,
+            getString(R.string.dialog_suspended_title),
+            reason,
+            onDismiss = {
+                suspendDialogShowing = false
+                isLoggingOutForSuspend = true
+                scope.launch {
+                    // Sesi dihapus lebih dulu supaya tidak tertinggal kalau app ditutup
+                    // dalam jeda 1 detik sebelum layar login tampil.
+                    AuthService.logout(this@MainActivity)
+                    delay(1000L)
+                    clearSessionAndShowLogin()
+                }
+            },
+            positiveLabel = getString(R.string.dialog_close),
+            cancelable = false
+        )
+    }
+
+    /** Hapus sesi lokal lalu tampilkan halaman login (tanpa toast). */
+    private suspend fun clearSessionAndShowLogin() {
+        cancelTimers()
+        thumbnailJobs.forEach { it.cancel() }; thumbnailJobs.clear()
+        photoDetailJob?.cancel()
+        photoSwipeHelper?.destroy(); photoSwipeHelper = null
+        AuthService.logout(this)
+        loggedInUser = null
+        cachedHomeView = null; cachedGalleryView = null; cachedProfileView = null
+        galleryBuilt = false
+        photos.clear(); infoMessages.clear()
+        suspendDialogShowing = false
+        isLoggingOutForSuspend = false
+        showLoginScreen()
+    }
+
+    private fun handleLogout() {
+        scope.launch {
+            clearSessionAndShowLogin()
+            DialogHelper.showToast(this@MainActivity, getString(R.string.toast_logout))
+        }
+    }
 
     // ─── MAINTENANCE ───
 
     private fun checkForMaintenance() { if (isMaintenanceShowing) return; val m = infoMessages.filter { it.isActive && it.category == "main" }; if (m.isNotEmpty()) { isMaintenanceShowing = true; runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_maintenance_title), m.first().message) { finish() } } } else isMaintenanceShowing = false }
     private fun showInfoMessages() { val active = infoMessages.filter { it.isActive && it.category == "info" }; val prefs = getSharedPreferences("info_shown", MODE_PRIVATE); for (msg in active) { val key = "shown_${msg.message.hashCode()}"; if (prefs.getBoolean(key, false)) continue; prefs.edit().putBoolean(key, true).apply(); runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_info_title), msg.message) } } }
-    private suspend fun checkForUpdate() { try { val r = UpdateService.checkForUpdate(this); if (r.hasUpdate) runOnUiThread { if (!isFinishing && !isDestroyed) showUpdateDialog(r.updateInfo!!) } } catch (_: Exception) {} }
+    /** Cek update GitHub Release maksimal sekali sehari (dipanggil saat start/resume/login). */
+    private fun maybeCheckForUpdate() {
+        if (isUpdateCheckRunning || loggedInUser == null) return
+        val prefs = getSharedPreferences(PREFS_UPDATE, MODE_PRIVATE)
+        val lastCheck = prefs.getLong(KEY_UPDATE_LAST_CHECK, 0L)
+        if (System.currentTimeMillis() - lastCheck < UPDATE_CHECK_INTERVAL_MS) return
+        isUpdateCheckRunning = true
+        scope.launch {
+            try {
+                val r = UpdateService.checkForUpdate(this@MainActivity)
+                // Simpan waktu cek hanya kalau server GitHub benar-benar terjawab,
+                // supaya saat offline pengecekan dicoba lagi di kesempatan berikutnya.
+                if (r.error == null) prefs.edit().putLong(KEY_UPDATE_LAST_CHECK, System.currentTimeMillis()).apply()
+                if (r.hasUpdate) runOnUiThread { if (!isFinishing && !isDestroyed) showUpdateDialog(r.updateInfo!!) }
+            } catch (_: Exception) {
+            } finally {
+                isUpdateCheckRunning = false
+            }
+        }
+    }
 
     // ─── SPLASH ───
 
@@ -400,6 +520,8 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
                     fetchAllData()
                     isLoading = false
                     if (photos.isEmpty() && errorMessage != null) showErrorView() else showHomeScreen()
+                    // Langsung pantau status akun selama sesi ini berjalan.
+                    startStatusPolling(); maybeCheckForUpdate(); startInfoCheckTimer()
                     null
                 }
             }

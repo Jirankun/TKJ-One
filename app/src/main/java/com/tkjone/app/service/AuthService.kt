@@ -14,7 +14,7 @@ object AuthService {
     }
 
     private suspend fun getValidUsers(context: Context): List<UserStatus> {
-        val result = ApiService.fetchUserStatus(context)
+        val result = ApiService.fetchUserStatus()
         return if (result.isSuccess) result.data.orEmpty() else emptyList()
     }
 
@@ -41,6 +41,10 @@ object AuthService {
         getPrefs(context).edit().remove(USER_KEY).apply()
     }
 
+    /**
+     * @return alasan blokir (suspend/dihapus) kalau akun tidak boleh dipakai,
+     *         atau null kalau akun masih aktif ATAU server tidak bisa dihubungi.
+     */
     suspend fun checkUserStatus(context: Context, currentUserName: String): String? {
         val trimmed = currentUserName.trim()
         if (trimmed.isEmpty()) return context.getString(R.string.user_invalid)

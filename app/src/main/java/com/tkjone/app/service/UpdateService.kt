@@ -3,11 +3,11 @@ package com.tkjone.app.service
 import android.content.Context
 import android.content.Intent
 import com.tkjone.app.R
-import com.tkjone.app.config.AppConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -37,8 +37,10 @@ data class UpdateCheckResult(
 }
 
 object UpdateService {
-    private const val GITHUB_API = "https://api.github.com/repos/Jirankun/TKJ-One/releases/latest"
-    private val GITHUB_RELEASES get() = AppConfig.BASE_URL + "/../releases/tag"
+    // Ambil daftar rilis, bukan endpoint /releases/latest: rilis dengan tanda "latest"
+    // di GitHub bisa menunjuk versi lama, dan tag tidak selalu berawalan "v".
+    private const val GITHUB_RELEASES_API = "https://api.github.com/repos/Jirankun/TKJ-One/releases"
+    private const val GITHUB_RELEASES_PAGE = "https://github.com/Jirankun/TKJ-One/releases/tag"
 
     private val client = OkHttpClient.Builder()
         .dns(FastDns)
@@ -61,7 +63,7 @@ object UpdateService {
                 val currentVersion = parseVersion(currentVersionStr)
 
                 val request = Request.Builder()
-                    .url(GITHUB_API)
+                    .url("$GITHUB_RELEASES_API?per_page=30")
                     .addHeader("Accept", "application/vnd.github.v3+json")
                     .build()
                 val response = client.newCall(request).execute()
@@ -72,35 +74,23 @@ object UpdateService {
                 }
 
                 val body = response.body?.string() ?: ""
-                val data = JSONObject(body)
+                val releases = JSONArray(body)
+                val best = findNewestRelease(releases, currentVersion)
+                    ?: return@withContext UpdateCheckResult()
+                val data = best.first
+                val apkAsset = best.second
                 val tagName = data.optString("tag_name", "")
                 val cleanTag = tagName.removePrefix("v")
 
-                val remoteVersion = parseVersion(cleanTag)
-                if (compareVersions(remoteVersion, currentVersion) <= 0) {
-                    return@withContext UpdateCheckResult()
-                }
-
-                val assets = data.optJSONArray("assets")
-                if (assets == null || assets.length() == 0) {
-                    return@withContext UpdateCheckResult(error = context.getString(R.string.update_no_apk))
-                }
-
-                val apkAsset = assets.getJSONObject(0)
-                val apkUrl = apkAsset.optString("browser_download_url", "")
-                val apkSize = apkAsset.optLong("size", 0)
-                val releaseName = data.optString("name", "TKJ-OnE_$tagName.apk")
-                val description = data.optString("body", context.getString(R.string.update_no_description)).trim()
-                val htmlUrl = data.optString("html_url", "$GITHUB_RELEASES/$tagName")
-
                 UpdateCheckResult(
                     updateInfo = UpdateInfo(
-                        tagVersion = tagName,
-                        title = releaseName,
-                        description = description,
-                        apkUrl = apkUrl,
-                        apkSizeBytes = apkSize,
-                        htmlUrl = htmlUrl
+                        tagVersion = cleanTag,
+                        // Dipakai sebagai nama file unduhan — harus berekstensi .apk.
+                        title = apkAsset.optString("name", "").ifEmpty { "TKJ-OnE-$cleanTag.apk" },
+                        description = data.optString("body", context.getString(R.string.update_no_description)).trim(),
+                        apkUrl = apkAsset.optString("browser_download_url", ""),
+                        apkSizeBytes = apkAsset.optLong("size", 0),
+                        htmlUrl = data.optString("html_url", "$GITHUB_RELEASES_PAGE/" + tagName.removePrefix("v"))
                     )
                 )
             } catch (e: Exception) {
@@ -109,8 +99,50 @@ object UpdateService {
         }
     }
 
+    /**
+     * Ambil bagian angka dari nama versi.
+     * "v1.0.2", "1.0.2" dan "1.0.2-nightly" semuanya menjadi [1, 0, 2]
+     * (sebelumnya sufiks seperti "-nightly" membuat angka patch hilang).
+     */
     private fun parseVersion(versionStr: String): List<Int> {
-        return versionStr.split(".").mapNotNull { it.toIntOrNull() }
+        val match = Regex("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?")
+            .find(versionStr.trim().removePrefix("v").removePrefix("V"))
+            ?: return emptyList()
+        return match.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
+    }
+
+    /** Rilis terbaru (bukan draft/prerelease) yang punya APK dan versinya lebih baru. */
+    private fun findNewestRelease(
+        releases: JSONArray,
+        currentVersion: List<Int>
+    ): Pair<JSONObject, JSONObject>? {
+        var best: Pair<JSONObject, JSONObject>? = null
+        var bestVersion: List<Int> = emptyList()
+        for (i in 0 until releases.length()) {
+            val release = releases.optJSONObject(i) ?: continue
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+            val version = parseVersion(release.optString("tag_name", ""))
+            if (version.isEmpty()) continue
+            if (compareVersions(version, currentVersion) <= 0) continue
+            val apk = findApkAsset(release) ?: continue
+            if (best == null || compareVersions(version, bestVersion) > 0) {
+                best = release to apk
+                bestVersion = version
+            }
+        }
+        return best
+    }
+
+    /** Utamakan APK yang tidak berlabel "unsigned" — APK unsigned tidak bisa dipasang. */
+    private fun findApkAsset(release: JSONObject): JSONObject? {
+        val assets = release.optJSONArray("assets") ?: return null
+        val apks = (0 until assets.length())
+            .mapNotNull { assets.optJSONObject(it) }
+            .filter { it.optString("browser_download_url", "").isNotEmpty() }
+            .filter { it.optString("name", "").endsWith(".apk", ignoreCase = true) }
+        if (apks.isEmpty()) return null
+        return apks.firstOrNull { !it.optString("name").contains("unsigned", ignoreCase = true) }
+            ?: apks.first()
     }
 
     private fun compareVersions(a: List<Int>, b: List<Int>): Int {
@@ -137,7 +169,8 @@ object UpdateService {
                 downloadDir.mkdirs()
             }
 
-            val savePath = File(downloadDir, fileName)
+            val safeName = if (fileName.endsWith(".apk", ignoreCase = true)) fileName else "$fileName.apk"
+            val savePath = File(downloadDir, safeName)
             val request = Request.Builder().url(url).build()
             val response = client.newCall(request).execute()
             if (!response.isSuccessful) throw Exception("HTTP ${response.code}")

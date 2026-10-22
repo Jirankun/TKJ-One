@@ -4,7 +4,10 @@ import android.content.Context
 import java.io.File
 
 /**
- * Cache JSON database (photos/info/status) di `cacheDir/database`.
+ * Cache JSON database (photos/info) di `cacheDir/database`.
+ *
+ * Catatan: status user (status.json) TIDAK di-cache — status suspend harus selalu
+ * dibaca langsung dari server supaya perubahan langsung terdeteksi.
  *
  * Tujuannya:
  *  - Saat app dibuka, JSON selalu diambil ulang dari server (FORCE_NETWORK) lalu cache ditimpa,
@@ -16,7 +19,6 @@ object JsonCacheService {
 
     const val PHOTOS = "photos.json"
     const val INFO = "info.json"
-    const val STATUS = "status.json"
 
     private fun dir(context: Context): File {
         val folder = File(context.cacheDir, CACHE_FOLDER)

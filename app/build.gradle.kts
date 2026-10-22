@@ -76,6 +76,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // AndroidX Core
     implementation("androidx.core:core-ktx:1.13.1")
+    // Play-Services-Ads menarik androidx.fragment 1.1.0, padahal MainActivity memakai
+    // registerForActivityResult. Fragment >= 1.3.0 wajib agar lintVitalRelease lolos
+    // (InvalidFragmentVersionForActivityResult) dan ActivityResult API berfungsi benar.
+    implementation("androidx.fragment:fragment:1.8.3")
     // Chrome Custom Tabs — buka halaman upload di browser tab dalam-app
     implementation("androidx.browser:browser:1.8.0")
     // JSON parsing
