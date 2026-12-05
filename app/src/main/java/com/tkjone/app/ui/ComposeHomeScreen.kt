@@ -91,16 +91,22 @@ fun ComposeHomeScreen(
                     factory = { context -> FrameLayout(context) },
                     update = { host ->
                         if (host.tag != activeTab) {
+                            val firstRender = host.tag == null
                             host.removeAllViews()
                             val view = contentView(activeTab)
                             (view.parent as? ViewGroup)?.removeView(view)
-                            view.alpha = 0f
-                            view.translationY = 12f
                             host.addView(view, FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT,
                                 FrameLayout.LayoutParams.MATCH_PARENT
                             ))
-                            view.animate().alpha(1f).translationY(0f).setDuration(220).start()
+                            // Layar home sudah punya animasi masuk sendiri; konten tab
+                            // cukup fade halus, tanpa slide ganda saat pertama dibuka.
+                            view.alpha = if (firstRender) 0f else 0.35f
+                            view.translationY = 0f
+                            view.animate().alpha(1f)
+                                .setDuration(if (firstRender) 200L else 160L)
+                                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                                .start()
                             host.tag = activeTab
                         }
                     }

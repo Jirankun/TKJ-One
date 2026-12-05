@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -39,9 +38,10 @@ class UriViewerActivity : com.tkjone.app.ui.AppActivity() {
 
         scope.launch {
             val result = ApiService.fetchPhotos(this@UriViewerActivity)
+            if (isFinishing || isDestroyed) return@launch
             if (result.isSuccess && result.data != null) {
                 photos = result.data
-                val match = photos.find { it.name.equals(photoName, ignoreCase = true) }
+                val match = findPhoto(photoName)
                 if (match != null) showPhotoDetail(match) else showError()
             } else showError()
         }
@@ -66,6 +66,20 @@ class UriViewerActivity : com.tkjone.app.ui.AppActivity() {
             else -> intent?.getStringExtra("photo_name")
         }
     }
+
+    /**
+     * Cocokkan nama foto dari link lama (`?name=Itu+lah+pokoknya`) maupun baru
+     * (`?name=Itu%20lah%20pokoknya`). '+' dari link lama adalah spasi, sedangkan
+     * Uri.getQueryParameter() mengembalikannya apa adanya.
+     */
+    private fun findPhoto(rawName: String): Photo? {
+        val target = normalizeName(rawName)
+        if (target.isEmpty()) return null
+        return photos.firstOrNull { normalizeName(it.name) == target }
+    }
+
+    private fun normalizeName(raw: String): String =
+        raw.replace('+', ' ').trim().lowercase()
 
     private fun showError() {
         val v = layoutInflater.inflate(R.layout.screen_error, rootContainer, false) as ViewGroup
@@ -100,7 +114,9 @@ class UriViewerActivity : com.tkjone.app.ui.AppActivity() {
             val startedAt = System.currentTimeMillis()
             scope.launch {
                 try {
-                    val fileName = "${photo.name}.jpg"
+                    // Ekstensi mengikuti isi URL: video tidak boleh tersimpan sebagai .jpg.
+                    val extension = DownloadService.getFileExtension(photo.url)
+                    val fileName = "${DownloadService.sanitizeFileName(photo.name)}.$extension"
                     val result = DownloadService.downloadToDcim(this@UriViewerActivity, photo.url, fileName)
                     AnalyticsService.downloadFinished(
                         photo,
@@ -162,24 +178,23 @@ class UriViewerActivity : com.tkjone.app.ui.AppActivity() {
         val imgView = v.findViewById<ImageView>(R.id.detail_image)
         imgView.setBackgroundColor(0xFF1C1C1E.toInt())
 
-        val loadingTv = TextView(this).apply {
-            text = getString(R.string.gallery_loading_thumbs, 1)
-            textSize = 13f; setTextColor(ThemeHelper.getSecLabelColor(isDark)); gravity = Gravity.CENTER
-        }
-        (v as? ViewGroup)?.addView(loadingTv, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply { gravity = Gravity.CENTER })
+        // Indikator loading memakai progress bar yang sudah ada di layout.
+        // (Sebelumnya TextView ditambahkan ke root LinearLayout dengan
+        // FrameLayout.LayoutParams — LinearLayout tidak menerima tipe itu dan
+        // aplikasi force close ClassCastException saat membuka link foto.)
+        val loadingBar = v.findViewById<android.widget.ProgressBar>(R.id.detail_loading_bar)
+        loadingBar.visibility = View.VISIBLE
 
         imgView.load(photo.url, (application as TKJOneApp).imageLoader) {
-            crossfade(false)
+            crossfade(true)
             listener(
                 onSuccess = { _, _ ->
                     imgView.setBackgroundColor(Color.TRANSPARENT)
-                    loadingTv.visibility = View.GONE
+                    loadingBar.visibility = View.GONE
                 },
                 onError = { _, result ->
                     android.util.Log.e("UriPhotoDetail", "Load failed for ${photo.name}: ${photo.url}", result.throwable)
-                    loadingTv.visibility = View.GONE
+                    loadingBar.visibility = View.GONE
                 }
             )
         }

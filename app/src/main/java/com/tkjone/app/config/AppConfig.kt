@@ -43,5 +43,14 @@ object AppConfig {
     val DOH_URL: String get() = String(_dohUrl)
 
     // ─── Photo link builder ───
-    fun photoLink(name: String): String = "$PHOTO_LINK_PREFIX" + java.net.URLEncoder.encode(name, "UTF-8")
+    /**
+     * URL halaman foto (https://host/photo/?name=NAMA).
+     *
+     * Spasi dienkode sebagai %20, BUKAN '+'. URLEncoder mengubah spasi menjadi '+',
+     * yang hanya diterjemahkan browser (URLSearchParams) menjadi spasi; Uri.getQueryParameter()
+     * di Android mengembalikan '+' apa adanya sehingga deep link untuk nama foto berspasi
+     * (mis. "Itu lah pokoknya") tidak pernah cocok.
+     */
+    fun photoLink(name: String): String =
+        "$PHOTO_LINK_PREFIX" + java.net.URLEncoder.encode(name.trim(), "UTF-8").replace("+", "%20")
 }

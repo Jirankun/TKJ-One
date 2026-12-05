@@ -88,21 +88,32 @@ object ApiService {
     }
 
     /**
-     * Parse photos from new JSON format — flat array:
-     * [{"name":"1","type":"video/photo","url":"https://...","date":"2024-01-01"}, ...]
+     * Parse photos dari format JSON Web-Ver/tkj1 (DB/photos.json).
+     *
+     * Yang didukung:
+     *  - array polos  [{...}, {...}]                    (format saat ini)
+     *  - objek bungkus {"entries":[...]}                (dipakai normalize() di web)
+     *  - objek bungkus {"photos":[...]} / {"data":[...]} (format lama)
+     *
+     * Entri tanpa URL dibuang, sama seperti `.filter(p => p.url)` di web, supaya
+     * tidak ada kartu kosong yang selalu gagal memuat gambar.
      */
     private fun parsePhotos(body: String): List<Photo>? {
         return try {
             val trimmed = body.trim()
-            // Support both flat array [...] and wrapped {"photos":[...]}
             val arr: JSONArray = if (trimmed.startsWith("[")) {
                 JSONArray(trimmed)
             } else {
                 val json = JSONObject(trimmed)
-                json.optJSONArray("photos") ?: json.optJSONArray("data") ?: return null
+                json.optJSONArray("entries")
+                    ?: json.optJSONArray("photos")
+                    ?: json.optJSONArray("data")
+                    ?: return null
             }
             (0 until arr.length())
-                .map { Photo.fromJson(arr.getJSONObject(it)) }
+                .mapNotNull { arr.optJSONObject(it) }
+                .map { Photo.fromJson(it) }
+                .filter { it.url.isNotEmpty() }
                 .sortedWith(photoOrder)
         } catch (_: Exception) {
             null
@@ -111,7 +122,7 @@ object ApiService {
 
     /** Urutan sama seperti web: tanggal terbaru di atas, lalu nama (numerik). */
     private val photoOrder = Comparator<Photo> { a, b ->
-        val byDate = b.date.compareTo(a.date)
+        val byDate = dateValue(b.date).compareTo(dateValue(a.date))
         if (byDate != 0) byDate else {
             val na = a.name.toDoubleOrNull()
             val nb = b.name.toDoubleOrNull()
@@ -121,6 +132,17 @@ object ApiService {
                 nb != null -> 1
                 else -> a.name.compareTo(b.name, ignoreCase = true)
             }
+        }
+    }
+
+    /** Date.parse() versi web: tanggal yang tidak valid dianggap paling lama. */
+    private fun dateValue(date: String): Long {
+        if (date.isBlank()) return 0L
+        return try {
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                .parse(date.trim())?.time ?: 0L
+        } catch (_: Exception) {
+            0L
         }
     }
 

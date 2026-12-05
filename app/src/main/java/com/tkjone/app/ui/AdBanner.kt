@@ -38,6 +38,9 @@ fun AdBanner(modifier: Modifier = Modifier) {
                     ?: AdSize.BANNER
             )
             adUnitId = BANNER_AD_UNIT_ID
+            // Mulai tersembunyi: jangan pernah menyisakan kotak abu-abu kosong
+            // di bawah navigasi sebelum iklan benar-benar termuat.
+            visibility = View.GONE
             adListener = object : AdListener() {
                 override fun onAdLoaded() {
                     visibility = View.VISIBLE
@@ -51,15 +54,26 @@ fun AdBanner(modifier: Modifier = Modifier) {
     }
 
     DisposableEffect(adView) {
-        adView.loadAd(AdRequest.Builder().build())
+        try {
+            adView.loadAd(AdRequest.Builder().build())
+        } catch (_: Exception) {
+            adView.visibility = View.GONE
+        }
         onDispose {
             // Wajib: tanpa destroy, AdView menahan Activity context dan bocor.
-            adView.destroy()
+            try {
+                adView.destroy()
+            } catch (_: Exception) {
+            }
         }
     }
 
     AndroidView(
-        factory = { adView },
+        factory = {
+            // AdView yang sama tidak boleh punya dua parent saat recompose.
+            (adView.parent as? android.view.ViewGroup)?.removeView(adView)
+            adView
+        },
         modifier = modifier
             .fillMaxWidth()
             .wrapContentHeight()

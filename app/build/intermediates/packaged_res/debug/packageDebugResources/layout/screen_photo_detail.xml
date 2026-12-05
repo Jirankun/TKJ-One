@@ -27,7 +27,9 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="@font/torus"
+            android:maxLines="1"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -233,7 +235,9 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
                 android:fontFamily="@font/torus"
+                android:maxLines="1"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -274,7 +278,7 @@
         <!-- Uploader -->
         <LinearLayout
             android:id="@+id/detail_uploader_row"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center_vertical"
@@ -288,10 +292,13 @@
 
             <TextView
                 android:id="@+id/detail_uploader"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
                 android:fontFamily="@font/torus"
+                android:maxLines="1"
                 android:textSize="13sp" />
         </LinearLayout>
 

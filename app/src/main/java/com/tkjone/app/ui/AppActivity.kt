@@ -78,14 +78,21 @@ open class AppActivity : ComponentActivity() {
 
     // ─── Animations ───
 
+    /**
+     * Animasi masuk layar: fade + naik tipis. Dipakai semua layar utama
+     * (splash, login, home, detail, story, error) agar transisinya konsisten.
+     */
     fun animateScreenIn(view: View) {
-        view.alpha = 0f; view.translationX = 60f
-        view.animate().alpha(1f).translationX(0f).setDuration(280)
+        view.animate().cancel()
+        view.alpha = 0f
+        view.translationY = dp(10).toFloat()
+        view.animate().alpha(1f).translationY(0f).setDuration(240)
             .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     fun animateScreenOut(view: View, onEnd: (() -> Unit)? = null) {
-        view.animate().alpha(0f).translationX(-60f).setDuration(220)
+        view.animate().cancel()
+        view.animate().alpha(0f).translationY(dp(6).toFloat()).setDuration(180)
             .setInterpolator(android.view.animation.AccelerateInterpolator())
             .withEndAction { onEnd?.invoke() }.start()
     }

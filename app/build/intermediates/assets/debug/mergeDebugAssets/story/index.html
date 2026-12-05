@@ -516,9 +516,13 @@
 
             /* ---------- Normalisasi ---------- */
             function normUrl(u) {
-                return String(u || "")
+                let s = String(u || "")
                     .replace(/\s+/g, "")
                     .trim();
+                /* Samakan dengan web: i.ibb.co memakai sertifikat TLS domain lain
+                   sehingga fotonya tidak pernah tampil. Pakai i.ibb.co.com. */
+                s = s.replace(/^(https?:)?\/\/i\.ibb\.co\//i, "https://i.ibb.co.com/");
+                return s;
             }
 
             function isVideo(item) {
@@ -582,7 +586,7 @@
                     /* diabaikan */
                 }
                 if (history.length > 1) history.back();
-                else location.href = "../index.html";
+                else location.href = "../galeri/";
             }
 
             /* ---------- Data ---------- */

@@ -130,6 +130,9 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pendingDownloadPhoto: Photo? = null
+
+    /** Dialog progres unduhan yang sedang tampil — ditutup saat activity berhenti. */
+    private var activeProgressDialog: Dialog? = null
     private lateinit var mediaPermissionLauncher: ActivityResultLauncher<Array<String>>
 
     private var galleryVersion = 0
@@ -243,6 +246,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dismissProgressDialog()
         cancelTimers()
         thumbnailJobs.forEach { it.cancel() }; thumbnailJobs.clear()
         photoDetailJob?.cancel()
@@ -451,6 +455,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
     /** Hapus sesi lokal lalu tampilkan halaman login (tanpa toast). */
     private suspend fun clearSessionAndShowLogin() {
         cancelTimers()
+        if (isFinishing || isDestroyed) return
         thumbnailJobs.forEach { it.cancel() }; thumbnailJobs.clear()
         photoDetailJob?.cancel()
         photoSwipeHelper?.destroy(); photoSwipeHelper = null
@@ -473,7 +478,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
 
     // ─── MAINTENANCE ───
 
-    private fun checkForMaintenance() { if (isMaintenanceShowing) return; val m = infoMessages.filter { it.isActive && it.category == "main" }; if (m.isNotEmpty()) { isMaintenanceShowing = true; runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_maintenance_title), m.first().message) { finish() } } } else isMaintenanceShowing = false }
+    private fun checkForMaintenance() { if (isMaintenanceShowing) return; val m = infoMessages.filter { it.isActive && it.category == "main" }; if (m.isNotEmpty()) { isMaintenanceShowing = true; runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_maintenance_title), m.first().message, cancelable = false) { finish() } } } else isMaintenanceShowing = false }
     private fun showInfoMessages() { val active = infoMessages.filter { it.isActive && it.category == "info" }; val prefs = getSharedPreferences("info_shown", MODE_PRIVATE); for (msg in active) { val key = "shown_${msg.message.hashCode()}"; if (prefs.getBoolean(key, false)) continue; prefs.edit().putBoolean(key, true).apply(); runOnUiThread { if (!isFinishing && !isDestroyed) DialogHelper.showInfoDialog(this, getString(R.string.dialog_info_title), msg.message) } } }
     /** Cek update GitHub Release maksimal sekali sehari (dipanggil saat start/resume/login). */
     private fun maybeCheckForUpdate() {
@@ -628,18 +633,17 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         v.findViewById<ImageView>(R.id.gallery_search_btn).setOnClickListener {
             isSearching = !isSearching
             if (isSearching) {
-                // Smooth expand search bar
-                searchContainer.measure(View.MeasureSpec.makeMeasureSpec(v.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
-                val targetH = searchContainer.measuredHeight
-                searchContainer.layoutParams.height = 0
+                // Animasi fade + slide (bukan animasi tinggi): tinggi terukur bisa 0
+                // sebelum layout siap, sehingga kotak pencarian tidak pernah muncul.
+                searchContainer.animate().cancel()
+                searchContainer.layoutParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
                 searchContainer.visibility = View.VISIBLE
-                val anim = android.animation.ValueAnimator.ofInt(0, targetH)
-                anim.duration = 200
-                anim.interpolator = android.view.animation.DecelerateInterpolator()
-                anim.addUpdateListener { searchContainer.layoutParams.height = it.animatedValue as Int; searchContainer.requestLayout() }
-                anim.start()
-                // Delay focus until layout is ready
+                searchContainer.alpha = 0f
+                searchContainer.translationY = -dp(10).toFloat()
+                searchContainer.animate().alpha(1f).translationY(0f).setDuration(200)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 searchInput.post {
+                    if (isDestroyed || isFinishing) return@post
                     searchInput.requestFocus()
                     val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
                     imm.showSoftInput(searchInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
@@ -650,23 +654,20 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
                 imm.hideSoftInputFromWindow(searchInput.windowToken, 0)
                 searchQuery = ""; searchInput.text.clear()
                 searchJob?.cancel()
-                // Smooth collapse search bar
-                val startH = searchContainer.height
-                val anim = android.animation.ValueAnimator.ofInt(startH, 0)
-                anim.duration = 180
-                anim.interpolator = android.view.animation.AccelerateInterpolator()
-                anim.addUpdateListener { searchContainer.layoutParams.height = it.animatedValue as Int; searchContainer.requestLayout() }
-                anim.addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: android.animation.Animator) { searchContainer.visibility = View.GONE }
-                })
-                anim.start()
+                searchContainer.animate().cancel()
+                searchContainer.animate().alpha(0f).translationY(-dp(10).toFloat()).setDuration(180)
+                    .setInterpolator(android.view.animation.AccelerateInterpolator())
+                    .withEndAction { if (!isDestroyed) searchContainer.visibility = View.GONE }
+                    .start()
                 if (v.isAttachedToWindow && galleryBuilt) filterCards(v, addMissingResults = true, resetScroll = false)
             }
         }
-        v.findViewById<LinearLayout>(R.id.offline_banner).visibility = if (isOffline || isCachedRefreshFailed) View.VISIBLE else View.GONE
-        (v.findViewById<LinearLayout>(R.id.offline_banner).getChildAt(1) as? TextView)?.setText(
-            if (isOffline) R.string.gallery_offline else R.string.gallery_cached_refresh_failed
-        )
+        v.findViewById<LinearLayout>(R.id.offline_banner)?.let { banner ->
+            banner.visibility = if (isOffline || isCachedRefreshFailed) View.VISIBLE else View.GONE
+            (banner.getChildAt(1) as? TextView)?.setText(
+                if (isOffline) R.string.gallery_offline else R.string.gallery_cached_refresh_failed
+            )
+        }
         val countTv = v.findViewById<TextView>(R.id.photo_count); countTv.setTextColor(ThemeHelper.getSecLabelColor(isDark))
 
         val fab = v.findViewById<FrameLayout>(R.id.story_fab)
@@ -796,6 +797,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         for (index in start until end) {
             val photo = galleryItems[index]
             val key = photoCardKey(photo)
+            val isNewCard = !galleryCardViews.containsKey(key)
             val card = galleryCardViews[key] ?: createPhotoCard(photo, darkTheme, version, index).also {
                 galleryCardViews[key] = it
             }
@@ -811,7 +813,15 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
             row?.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(if ((index - start) % 2 == 0) 0 else dp(6), 0, if ((index - start) % 2 == 0) dp(6) else 0, 0)
             })
-            if (index - start < 12 && card.alpha < 1f) animateCardIn(card, (index - start) * 40)
+            // Kartu baru dapat animasi masuk berurutan; kartu yang dipakai ulang
+            // selalu dipastikan terlihat penuh, supaya animasi yang terpotong
+            // (mis. saat filter/search) tidak meninggalkan kartu transparan.
+            if (isNewCard && index - start < 12) {
+                animateCardIn(card, (index - start) * 40)
+            } else {
+                card.alpha = 1f
+                card.translationY = 0f
+            }
         }
         galleryRenderedCount = end
         isAppendingGalleryPage = false
@@ -1001,8 +1011,14 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         AnalyticsService.screen("photo_detail")
         AnalyticsService.photoOpened(photo, initialIndex, source)
         photoDetailJob?.cancel()
+        val gv = cachedGalleryView
+        if (gv == null) {
+            // Jangan tinggalkan prefetch thumbnail dalam keadaan pause permanen.
+            thumbnailsPaused = false
+            ThumbnailCacheService.setPrefetchPaused(false)
+            return
+        }
         try {
-            val gv = cachedGalleryView ?: return
             val scrollView = gv.findViewById<ScrollView>(R.id.photo_scroll)
             galleryScrollY = scrollView?.scrollY ?: 0
         } catch (_: Exception) {}
@@ -1025,7 +1041,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
                 loadFullImage = { p -> loadDetailClean(p) },
             )
         }
-        photoSwipeHelper!!.show(photo, initialIndex, photos)
+        photoSwipeHelper?.show(photo, initialIndex, photos)
     }
 
     /**
@@ -1123,8 +1139,6 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
             }
         }
         val nameTv = v.findViewById<TextView>(R.id.profile_name); nameTv.setTextColor(ThemeHelper.getLabelColor(isDark)); nameTv.text = loggedInUser ?: ""
-        try { v.findViewById<View>(R.id.profile_theme_dropdown).visibility = View.GONE } catch (_: Exception) {}
-        try { v.findViewById<View>(R.id.profile_layout_dropdown).visibility = View.GONE } catch (_: Exception) {}
         styleProfileTile(v.findViewById(R.id.profile_upload_tile), isDark)
         v.findViewById<LinearLayout>(R.id.profile_upload_tile).setOnClickListener {
             val user = loggedInUser ?: ""
@@ -1227,7 +1241,26 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
             override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean { val url = request?.url?.toString() ?: return false; if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file:///")) return false; try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}; return true }
         }
         webView.webChromeClient = object : android.webkit.WebChromeClient() { override fun onPermissionRequest(request: android.webkit.PermissionRequest?) { request?.grant(request.resources) } }
-        try { val html = assets.open("story/index.html").use { it.bufferedReader().readText() }; webView.loadDataWithBaseURL("${AppConfig.BASE_URL}/story/", html, "text/html", "UTF-8", null) } catch (_: Exception) { DialogHelper.showToast(this, getString(R.string.toast_story_empty)) }
+        try {
+            var html = assets.open("story/index.html").use { it.bufferedReader().readText() }
+            // Halaman story memakai ../assets/theme.css. Di situs, path itu 404 sehingga
+            // semua var(--...) tidak terdefinisi dan tampilan story berantakan.
+            // Versi CSS yang sama dibundel di aplikasi → tanam langsung ke HTML.
+            val themeCss = try {
+                assets.open("assets/theme.css").use { it.bufferedReader().readText() }
+            } catch (_: Exception) {
+                null
+            }
+            if (!themeCss.isNullOrEmpty()) {
+                html = html.replace(
+                    "<link rel=\"stylesheet\" href=\"../assets/theme.css\" />",
+                    "<style>$themeCss</style>"
+                )
+            }
+            webView.loadDataWithBaseURL("${AppConfig.BASE_URL}/story/", html, "text/html", "UTF-8", null)
+        } catch (_: Exception) {
+            DialogHelper.showToast(this, getString(R.string.toast_story_empty))
+        }
         rootContainer.removeAllViews(); rootContainer.addView(v); currentScreenTag = "story"; animateScreenIn(v)
     }
 
@@ -1271,7 +1304,8 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         btnRow.addView(TextView(this).apply { text = getString(R.string.update_later); textSize = 15f; setTextColor(ThemeHelper.getSecLabelColor(isDark)); setPadding(dp(16), dp(12), dp(16), dp(12)); setOnClickListener { dialog.dismiss() } })
         btnRow.addView(TextView(this).apply { text = getString(R.string.update_now); textSize = 15f; setTextColor(Color.WHITE); typeface = resources.getFont(R.font.torus_bold); setPadding(dp(24), dp(12), dp(24), dp(12)); background = ThemeHelper.createRoundedBackground(ThemeHelper.ACCENT_BLUE, 12f); setOnClickListener { dialog.dismiss(); startUpdateDownload(info) } })
         c.addView(btnRow); sv.addView(c); dialog.setContentView(sv)
-        dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; dialog.show()
+        dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }
+        try { dialog.show() } catch (_: Exception) { }
     }
 
     private fun showDevPopup() {
@@ -1314,7 +1348,8 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         btnRow.addView(TextView(this@MainActivity).apply { text = getString(R.string.dev_close); textSize = 15f; setTextColor(Color.WHITE); typeface = resources.getFont(R.font.torus_bold); setPadding(dp(24), dp(12), dp(24), dp(12)); background = ThemeHelper.createRoundedBackground(ThemeHelper.ACCENT_BLUE, 12f); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }; setOnClickListener { dialog.dismiss() } })
         btnRow.addView(TextView(this@MainActivity).apply { text = getString(R.string.dev_portfolio); textSize = 15f; setTextColor(Color.WHITE); typeface = resources.getFont(R.font.torus_bold); setPadding(dp(24), dp(12), dp(24), dp(12)); background = ThemeHelper.createRoundedBackground(ThemeHelper.ACCENT_GREEN, 12f); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT); setOnClickListener { com.tkjone.app.service.CustomTabLauncher.openUrl(this@MainActivity, AppConfig.PORTFOLIO_URL) } })
         c.addView(btnRow); sv.addView(c); dialog.setContentView(sv)
-        dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; dialog.show()
+        dialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }
+        try { dialog.show() } catch (_: Exception) { }
     }
 
     // ─── DOWNLOAD ───
@@ -1352,30 +1387,53 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         }
     }
 
+    /** Tampilkan dialog progres dengan aman (activity bisa sedang selesai). */
+    private fun showProgressDialog(dialog: Dialog) {
+        if (isFinishing || isDestroyed) return
+        dismissProgressDialog()
+        activeProgressDialog = dialog
+        try {
+            dialog.show()
+        } catch (_: Exception) {
+            activeProgressDialog = null
+        }
+    }
+
+    /** Tutup dialog progres yang masih tampil tanpa melempar exception. */
+    private fun dismissProgressDialog(dialog: Dialog? = activeProgressDialog) {
+        try {
+            if (dialog?.isShowing == true) dialog.dismiss()
+        } catch (_: Exception) {
+        }
+        if (dialog == null || dialog === activeProgressDialog) activeProgressDialog = null
+    }
+
     private fun startUpdateDownload(info: UpdateInfo) {
+        if (isFinishing || isDestroyed) return
         val isDark = isDark
         val progressDialog = Dialog(this); progressDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(20), dp(24), dp(20)); background = GradientDrawable().apply { setColor(ThemeHelper.getCardColor(isDark)); cornerRadius = dpFloat(16f) } }
         val titleText = TextView(this).apply { text = getString(R.string.dialog_download_progress, 0); textSize = 16f; setTextColor(ThemeHelper.getLabelColor(isDark)); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(16) } }
         val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)); max = 100; progress = 0 }
         container.addView(titleText); container.addView(progressBar); progressDialog.setContentView(container); progressDialog.setCancelable(false)
-        progressDialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; progressDialog.show()
+        progressDialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; showProgressDialog(progressDialog)
         scope.launch {
             try {
                 val filePath = UpdateService.downloadApk(this@MainActivity, info.apkUrl, info.title) { progress ->
                     val percent = (progress * 100).toInt()
                     runOnUiThread { try { if (progressDialog.isShowing) { progressBar.progress = percent; titleText.text = getString(R.string.dialog_download_progress, percent) } } catch (_: Exception) {} }
                 }
-                try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (_: Exception) {}
+                dismissProgressDialog(progressDialog)
                 UpdateService.installApk(this@MainActivity, filePath)
             } catch (e: Exception) {
-                try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (_: Exception) {}
+                dismissProgressDialog(progressDialog)
                 DialogHelper.showToast(this@MainActivity, getString(R.string.toast_update_failed, e.message ?: ""))
             }
         }
     }
 
     private fun startDownloadWithProgress(photo: Photo) {
+        if (isFinishing || isDestroyed) return
         DialogHelper.showToast(this, getString(R.string.toast_download_started)); val isDark = isDark
         val startedAt = System.currentTimeMillis()
         val progressDialog = Dialog(this); progressDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -1383,7 +1441,7 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
         val titleText = TextView(this).apply { text = getString(R.string.dialog_download_progress, 0); textSize = 16f; setTextColor(ThemeHelper.getLabelColor(isDark)); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(16) } }
         val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)); max = 100; progress = 0 }
         container.addView(titleText); container.addView(progressBar); progressDialog.setContentView(container); progressDialog.setCancelable(false)
-        progressDialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; progressDialog.show()
+        progressDialog.window?.apply { setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setLayout(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER) }; showProgressDialog(progressDialog)
         scope.launch {
             try {
                 val extension = DownloadService.getFileExtension(photo.url)
@@ -1409,13 +1467,13 @@ class MainActivity : com.tkjone.app.ui.AppActivity() {
                     durationMs = System.currentTimeMillis() - startedAt
                 )
                 runOnUiThread {
-                    try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (_: Exception) {}
+                    dismissProgressDialog(progressDialog)
                     if (result.success) DialogHelper.showToast(this@MainActivity, getString(R.string.toast_download_complete))
                     else DialogHelper.showToast(this@MainActivity, result.message)
                 }
             } catch (e: Exception) {
                 AnalyticsService.downloadFinished(photo, false, durationMs = System.currentTimeMillis() - startedAt)
-                runOnUiThread { try { if (progressDialog.isShowing) progressDialog.dismiss() } catch (_: Exception) {} }
+                runOnUiThread { dismissProgressDialog(progressDialog) }
                 DialogHelper.showToast(this@MainActivity, e.message ?: "Error")
             }
         }

@@ -80,8 +80,11 @@ class PhotoSwipeHelper(
     private var isDragging = false
     private val dragThreshold = 80f
 
+    /** Activity sudah tidak bisa menampilkan view apa pun. */
+    private fun activityGone(): Boolean = destroyed || activity.isFinishing || activity.isDestroyed
+
     fun show(photo: Photo, index: Int, photoList: List<Photo>) {
-        if (destroyed) return
+        if (activityGone()) return
         currentPhoto = photo
         currentIndex = index
         photos = photoList
@@ -267,6 +270,7 @@ class PhotoSwipeHelper(
     // ─── VIDEO PLAYBACK ───
 
     private fun startVideo(v: View, url: String) {
+        if (activityGone() || currentView !== v) return
         val vv = v.findViewById<VideoView>(R.id.detail_video_view)
         val loading = v.findViewById<View>(R.id.detail_video_loading)
         videoView = vv
@@ -298,7 +302,7 @@ class PhotoSwipeHelper(
     }
 
     private fun startPreparedVideo(v: View, mp: MediaPlayer) {
-        if (destroyed || currentView !== v) {
+        if (activityGone() || currentView !== v) {
             try { mp.release() } catch (_: Exception) {}
             return
         }
@@ -347,6 +351,7 @@ class PhotoSwipeHelper(
     }
 
     private fun showRetryOverlay(v: View, url: String) {
+        if (activityGone() || currentView !== v) return
         val frame = v.findViewById<FrameLayout>(R.id.detail_media_frame)
         val overlay = FrameLayout(activity).apply {
             tag = "video_retry"
@@ -574,7 +579,7 @@ class PhotoSwipeHelper(
     }
 
     private fun navigateTo(newIndex: Int, slideOutLeft: Boolean) {
-        if (isAnimating || destroyed || newIndex < 0 || newIndex >= photos.size || newIndex == currentIndex) return
+        if (isAnimating || activityGone() || newIndex < 0 || newIndex >= photos.size || newIndex == currentIndex) return
         isAnimating = true
         val v = currentView ?: run { isAnimating = false; return }
         val mediaFrame = v.findViewById<FrameLayout>(R.id.detail_media_frame)

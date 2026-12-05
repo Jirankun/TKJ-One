@@ -58,10 +58,11 @@ object ThemeHelper {
         window.navigationBarColor = BG
     }
 
+    /** [radiusDp] dalam dp — dikonversi ke piksel memakai density perangkat. */
     fun createRoundedBackground(color: Int, radiusDp: Float): GradientDrawable {
         return GradientDrawable().apply {
             setColor(color)
-            cornerRadius = radiusDp * 3
+            cornerRadius = radiusDp * android.content.res.Resources.getSystem().displayMetrics.density
         }
     }
 }

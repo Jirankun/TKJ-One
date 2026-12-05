@@ -135,7 +135,12 @@ object DialogHelper {
             setGravity(Gravity.CENTER)
             setWindowAnimations(R.style.DialogAnimation)
         }
-        dialog.show()
+        // Activity bisa selesai/destroy tepat sebelum show() — BadTokenException
+        // tidak boleh menjatuhkan aplikasi.
+        try {
+            dialog.show()
+        } catch (_: Exception) {
+        }
     }
 
     fun showInfoDialog(
@@ -218,7 +223,10 @@ object DialogHelper {
             setGravity(Gravity.CENTER)
             setWindowAnimations(R.style.DialogAnimation)
         }
-        dialog.show()
+        try {
+            dialog.show()
+        } catch (_: Exception) {
+        }
     }
 
     fun dp(value: Int): Int {
